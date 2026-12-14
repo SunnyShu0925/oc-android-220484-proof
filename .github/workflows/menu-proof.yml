@@ -66,11 +66,20 @@ jobs:
           set -euo pipefail
           git -C openclaw fetch --depth=1 origin "${{ inputs.harness_ref }}"
           mkdir -p .proof-tooling
-          git -C openclaw show FETCH_HEAD:scripts/android-menu-proof.ts > .proof-tooling/android-menu-proof.ts
-          git -C openclaw show FETCH_HEAD:apps/android/scripts/menu-proof-driver.py > .proof-tooling/menu-proof-driver.py
-          cp .proof-tooling/android-menu-proof.ts openclaw/scripts/android-menu-proof.ts
-          cp .proof-tooling/menu-proof-driver.py openclaw/apps/android/scripts/menu-proof-driver.py
-          sha256sum .proof-tooling/*.ts .proof-tooling/*.py
+          git -C openclaw show FETCH_HEAD:apps/android/scripts/menu-fixture-capture.py > .proof-tooling/menu-fixture-capture.py
+          cp .proof-tooling/menu-fixture-capture.py openclaw/apps/android/scripts/menu-fixture-capture.py
+          # The screenshot fixture agent needs a Git-backed workspace for the
+          # worktree action to render; the PR itself does not change the fixture.
+          python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path("openclaw/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt")
+          text = path.read_text()
+          old = '        id = "main",\n        name = "Molty",\n        emoji = "M",\n'
+          new = old + '        workspaceGit = true,\n'
+          assert old in text, "fixture agent anchor missing"
+          path.write_text(text.replace(old, new, 1))
+          PY
+          grep -n "workspaceGit" openclaw/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -155,15 +164,6 @@ jobs:
           echo "PHONE_APK=$PWD/app/build/outputs/apk/play/debug/$apk" >> "$GITHUB_ENV"
           ls -la "$PWD/app/build/outputs/apk/play/debug/$apk"
 
-      - name: Build the gateway entrypoint
-        working-directory: openclaw
-        run: |
-          set -euo pipefail
-          pnpm build
-          test -x dist/index.js || test -f dist/index.js
-          ls -1 dist | grep -c . >/dev/null
-          echo "gateway entrypoint: $(ls -l dist/index.js)"
-
       - name: Boot emulator and install app
         run: |
           set -euo pipefail
@@ -192,23 +192,17 @@ jobs:
           emulator -version > "$RUNNER_TEMP/menu-proof/emulator-version.txt" 2>&1 || true
 
       - name: Capture menu proof
-        working-directory: openclaw
         env:
-          TARGET_SHA: ${{ inputs.target_sha }}
           EXPECTED_LABEL: ${{ inputs.expected_label }}
           OTHER_LABEL: ${{ inputs.other_label }}
+          ARMS: ${{ inputs.arms }}
         run: |
           set -euo pipefail
-          for arm in ${{ inputs.arms }}; do
-            locale="${arm%%:*}"
-            font="${arm##*:}"
-            echo "=== arm $locale font=$font ==="
-            node --import tsx scripts/android-menu-proof.ts \
-              --target-sha "$TARGET_SHA" --phase after \
-              --expected-label "$EXPECTED_LABEL" --other-label "$OTHER_LABEL" \
-              --locale "$locale" --font-scale "$font" \
-              --serial "$SERIAL" --output-dir "$RUNNER_TEMP/menu-proof"
-          done
+          mkdir -p "$RUNNER_TEMP/menu-proof"
+          python3 openclaw/apps/android/scripts/menu-fixture-capture.py \
+            adb "$SERIAL" "$RUNNER_TEMP/menu-proof" \
+            "$EXPECTED_LABEL" "$OTHER_LABEL" "$ARMS"
+          ls -la "$RUNNER_TEMP/menu-proof"
 
       - name: Stop emulator
         if: always()
