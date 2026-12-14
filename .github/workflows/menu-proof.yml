@@ -145,10 +145,18 @@ jobs:
 
       - name: Build debug APK
         working-directory: openclaw/apps/android
-        env:
-          INIT_SCRIPT: ${{ github.workspace }}/ci-mirror.gradle
         run: |
           set -euo pipefail
+          cat > "$RUNNER_TEMP/ci-mirror.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+              def mirror = "https://maven.aliyun.com/repository/gradle-plugin"
+              settings.pluginManagement.repositories {
+                  maven { url mirror }
+                  gradlePluginPortal()
+              }
+          }
+          GRADLE
+          INIT_SCRIPT="$RUNNER_TEMP/ci-mirror.gradle"
           for attempt in 1 2 3; do
             if ./gradlew --init-script "$INIT_SCRIPT" :app:assemblePlayDebug --no-daemon --max-workers=2; then
               echo "build succeeded on attempt $attempt"
