@@ -160,7 +160,9 @@ jobs:
         run: |
           set -euo pipefail
           pnpm build
-          ls -la dist/index.js dist/*.stamp 2>/dev/null || ls dist | head -20
+          test -x dist/index.js || test -f dist/index.js
+          ls -1 dist | grep -c . >/dev/null
+          echo "gateway entrypoint: $(ls -l dist/index.js)"
 
       - name: Boot emulator and install app
         run: |
