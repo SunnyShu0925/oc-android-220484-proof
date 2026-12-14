@@ -135,6 +135,13 @@ jobs:
           echo "PHONE_APK=$PWD/app/build/outputs/apk/play/debug/$apk" >> "$GITHUB_ENV"
           ls -la "$PWD/app/build/outputs/apk/play/debug/$apk"
 
+      - name: Build the gateway entrypoint
+        working-directory: openclaw
+        run: |
+          set -euo pipefail
+          pnpm build
+          ls -la dist/index.js dist/*.stamp 2>/dev/null || ls dist | head -20
+
       - name: Boot emulator and install app
         run: |
           set -euo pipefail
