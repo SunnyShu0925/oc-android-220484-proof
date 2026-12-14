@@ -151,7 +151,7 @@ jobs:
           settingsEvaluated { settings ->
               def mirror = "https://maven.aliyun.com/repository/gradle-plugin"
               settings.pluginManagement.repositories {
-                  maven { url mirror }
+                  maven { url = mirror }
                   gradlePluginPortal()
               }
           }
