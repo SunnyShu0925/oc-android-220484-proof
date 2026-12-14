@@ -145,10 +145,12 @@ jobs:
 
       - name: Build debug APK
         working-directory: openclaw/apps/android
+        env:
+          INIT_SCRIPT: ${{ github.workspace }}/ci-mirror.gradle
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if ./gradlew :app:assemblePlayDebug --no-daemon --max-workers=2; then
+            if ./gradlew --init-script "$INIT_SCRIPT" :app:assemblePlayDebug --no-daemon --max-workers=2; then
               echo "build succeeded on attempt $attempt"
               break
             fi

@@ -1,0 +1,9 @@
+// CI-only fallback: GitHub runners intermittently fail to resolve the ktlint
+// plugin from plugins.gradle.org. Adding a mirror first keeps the build going.
+settingsEvaluated { settings ->
+    def mirror = "https://maven.aliyun.com/repository/gradle-plugin"
+    settings.pluginManagement.repositories {
+        maven { url mirror; allowInsecureProtocol = false }
+        gradlePluginPortal()
+    }
+}
