@@ -236,7 +236,7 @@ jobs:
           done
 
       - name: Summarize captures
-        if: always
+        if: always()
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/menu-proof"
@@ -253,7 +253,7 @@ jobs:
           PY
 
       - name: Upload proof
-        if: always
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: menu-proof-${{ github.run_id }}
