@@ -1,28 +1,26 @@
 name: menu-proof
 
+# Two-arm Android menu capture for PR 220992.
+#
+# Both arms build the same screenshot-fixture Chat scene on the same emulator
+# image and settings. Only the English `new_chat_in_worktree` resource value
+# differs between them, so the pair isolates the copy change.
+
 on:
   workflow_dispatch:
     inputs:
-      target_sha:
-        description: "Exact 40-char commit SHA of the openclaw PR head to build"
+      before_sha:
+        description: "Exact 40-char SHA for the before arm (main baseline)"
         required: true
         type: string
-      expected_label:
-        description: "Menu row text that must be present"
-        required: true
-        type: string
-      other_label:
-        description: "Menu row text that must be absent"
-        required: true
-        type: string
-      harness_ref:
-        description: "Ref in the openclaw fork holding the proof harness scripts"
+      after_sha:
+        description: "Exact 40-char SHA for the after arm (PR head)"
         required: true
         type: string
       arms:
         description: "Space-separated locale:font-scale arms to capture"
         required: false
-        default: "de-DE:2.0"
+        default: "en-US:1.0 en-US:2.0"
         type: string
 
 permissions:
@@ -33,53 +31,76 @@ env:
   DEVICE_PROFILE: pixel_2
   SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
   SERIAL: emulator-5554
+  FORK_REPO: SunnyShu0925/openclaw
 
 jobs:
   capture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      - name: Validate target SHA
+      - name: Validate SHAs
         run: |
           set -euo pipefail
-          if [[ ! "${{ inputs.target_sha }}" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::target_sha must be a lowercase 40-character commit SHA"
-            exit 2
-          fi
+          for value in "${{ inputs.before_sha }}" "${{ inputs.after_sha }}"; do
+            if [[ ! "$value" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::SHAs must be lowercase 40-character commits: $value"
+              exit 2
+            fi
+          done
 
-      - name: Checkout openclaw candidate at exact SHA
+      - name: Checkout proof harness
         uses: actions/checkout@v4
         with:
-          repository: SunnyShu0925/openclaw
-          ref: ${{ inputs.target_sha }}
-          path: openclaw
+          path: harness
+
+      - name: Checkout before arm
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ inputs.before_sha }}
+          path: openclaw-before
           fetch-depth: 1
 
-      - name: Verify exact checkout
-        run: |
-          set -euo pipefail
-          test "$(git -C openclaw rev-parse HEAD)" = "${{ inputs.target_sha }}"
-          git -C openclaw log -1 --format='%H %s'
+      - name: Checkout after arm
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ inputs.after_sha }}
+          path: openclaw-after
+          fetch-depth: 1
 
-      - name: Install proof harness into candidate
+      - name: Verify exact checkouts and the only difference
         run: |
           set -euo pipefail
-          git -C openclaw fetch --depth=1 origin "${{ inputs.harness_ref }}"
-          mkdir -p .proof-tooling
-          git -C openclaw show FETCH_HEAD:apps/android/scripts/menu-fixture-capture.py > .proof-tooling/menu-fixture-capture.py
-          cp .proof-tooling/menu-fixture-capture.py openclaw/apps/android/scripts/menu-fixture-capture.py
-          # The screenshot fixture agent needs a Git-backed workspace for the
-          # worktree action to render; the PR itself does not change the fixture.
-          python3 - <<'PY'
-          import pathlib
-          path = pathlib.Path("openclaw/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt")
+          test "$(git -C openclaw-before rev-parse HEAD)" = "${{ inputs.before_sha }}"
+          test "$(git -C openclaw-after rev-parse HEAD)" = "${{ inputs.after_sha }}"
+          git -C openclaw-before log -1 --format='before %H %s'
+          git -C openclaw-after log -1 --format='after  %H %s'
+          echo "--- before label ---"
+          grep -n 'new_chat_in_worktree' openclaw-before/apps/android/app/src/main/res/values/strings.xml
+          echo "--- after label ---"
+          grep -n 'new_chat_in_worktree' openclaw-after/apps/android/app/src/main/res/values/strings.xml
+
+      - name: Install fixture harness into both arms
+        run: |
+          set -euo pipefail
+          for arm in before after; do
+            root="openclaw-${arm}"
+            cp harness/menu-fixture-capture.py "$root/apps/android/scripts/menu-fixture-capture.py"
+            # The screenshot fixture agent needs a Git-backed workspace for the
+            # worktree action to render. This patch is identical in both arms,
+            # so it cannot explain a difference between them.
+            python3 - "$root" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1]) / "apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt"
           text = path.read_text()
           old = '        id = "main",\n        name = "Molty",\n        emoji = "M",\n'
           new = old + '        workspaceGit = true,\n'
-          assert old in text, "fixture agent anchor missing"
+          assert old in text, f"fixture agent anchor missing in {path}"
           path.write_text(text.replace(old, new, 1))
           PY
-          grep -n "workspaceGit" openclaw/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
+            grep -n "workspaceGit = true" "$root/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt"
+          done
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -124,15 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo chmod 666 /dev/kvm || true
-          echo "KVM: $(ls -l /dev/kvm || echo missing)"
-
-      - name: Install workspace dependencies
-        working-directory: openclaw
-        run: |
-          set -euo pipefail
-          pnpm install --frozen-lockfile --prefer-offline --optional \
-            --config.ignore-scripts=false --config.engine-strict=false \
-            --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+          ls -l /dev/kvm || { echo "::error::/dev/kvm missing"; exit 1; }
 
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
@@ -140,81 +153,110 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('openclaw/apps/android/**/*.gradle.kts', 'openclaw/apps/android/gradle/libs.versions.toml', 'openclaw/apps/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('openclaw-after/apps/android/**/*.gradle.kts', 'openclaw-after/apps/android/gradle/libs.versions.toml', 'openclaw-after/apps/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      - name: Build debug APK
-        working-directory: openclaw/apps/android
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if ./gradlew :app:assemblePlayDebug --no-daemon --max-workers=2; then
-              echo "build succeeded on attempt $attempt"
-              break
-            fi
-            if [[ $attempt -eq 3 ]]; then
-              echo "::error::gradle build failed after 3 attempts"
-              exit 1
-            fi
-            echo "attempt $attempt failed; retrying in 30s"
-            sleep 30
-          done
-          apk="$(node -e 'const m=require("./app/build/outputs/apk/play/debug/output-metadata.json");process.stdout.write(m.elements[0].outputFile)')"
-          test -f "app/build/outputs/apk/play/debug/$apk"
-          echo "PHONE_APK=$PWD/app/build/outputs/apk/play/debug/$apk" >> "$GITHUB_ENV"
-          ls -la "$PWD/app/build/outputs/apk/play/debug/$apk"
-
-      - name: Boot emulator and install app
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/menu-proof"
-          adb start-server
-          printf 'no\n' | avdmanager create avd --force --name "$AVD_NAME" \
-            --package "$SYSTEM_IMAGE" --device "$DEVICE_PROFILE"
-          emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -cores 2 -memory 3072 \
-            >"$RUNNER_TEMP/menu-proof/emulator.log" 2>&1 &
-          boot=""
-          deadline=$((SECONDS + 480))
-          while (( SECONDS < deadline )); do
-            boot="$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            [[ "$boot" == "1" ]] && break
-            sleep 5
-          done
-          test "$boot" = "1" || { echo "::error::emulator did not boot"; tail -50 "$RUNNER_TEMP/menu-proof/emulator.log"; exit 1; }
-          adb -s "$SERIAL" shell settings put global window_animation_scale 0
-          adb -s "$SERIAL" shell settings put global transition_animation_scale 0
-          adb -s "$SERIAL" shell settings put global animator_duration_scale 0
-          adb -s "$SERIAL" shell svc power stayon true
-          adb -s "$SERIAL" shell wm dismiss-keyguard
-          adb -s "$SERIAL" install -t -g "$PHONE_APK"
-          adb -s "$SERIAL" shell wm size | tee "$RUNNER_TEMP/menu-proof/viewport.txt"
-          emulator -version > "$RUNNER_TEMP/menu-proof/emulator-version.txt" 2>&1 || true
-
-      - name: Capture menu proof
+      - name: Build both arms and capture
         env:
-          EXPECTED_LABEL: ${{ inputs.expected_label }}
-          OTHER_LABEL: ${{ inputs.other_label }}
           ARMS: ${{ inputs.arms }}
+          BEFORE_SHA: ${{ inputs.before_sha }}
+          AFTER_SHA: ${{ inputs.after_sha }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/menu-proof"
-          python3 openclaw/apps/android/scripts/menu-fixture-capture.py \
-            adb "$SERIAL" "$RUNNER_TEMP/menu-proof" \
-            "$EXPECTED_LABEL" "$OTHER_LABEL" "$ARMS"
-          ls -la "$RUNNER_TEMP/menu-proof"
+          OUT="$RUNNER_TEMP/menu-proof"
+          mkdir -p "$OUT"
+          echo "before_sha=$BEFORE_SHA" > "$OUT/run-identity.txt"
+          echo "after_sha=$AFTER_SHA" >> "$OUT/run-identity.txt"
 
-      - name: Stop emulator
-        if: always()
+          boot_emulator() {
+            adb start-server
+            if ! emulator -list-avds | grep -qx "$AVD_NAME"; then
+              printf 'no\n' | avdmanager create avd --force --name "$AVD_NAME" \
+                --package "$SYSTEM_IMAGE" --device "$DEVICE_PROFILE"
+            fi
+            emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot \
+              -gpu swiftshader_indirect -cores 2 -memory 3072 \
+              >"$OUT/emulator.log" 2>&1 &
+            local boot="" deadline=$((SECONDS + 480))
+            while (( SECONDS < deadline )); do
+              boot="$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              [[ "$boot" == "1" ]] && break
+              sleep 5
+            done
+            test "$boot" = "1" || { echo "::error::emulator did not boot"; tail -50 "$OUT/emulator.log"; exit 1; }
+            adb -s "$SERIAL" shell settings put global window_animation_scale 0
+            adb -s "$SERIAL" shell settings put global transition_animation_scale 0
+            adb -s "$SERIAL" shell settings put global animator_duration_scale 0
+            adb -s "$SERIAL" shell svc power stayon true
+            adb -s "$SERIAL" shell wm dismiss-keyguard
+            adb -s "$SERIAL" shell wm size | tee "$OUT/viewport.txt"
+            "$ANDROID_SDK_ROOT/emulator/emulator" -version > "$OUT/emulator-version.txt" 2>&1 || true
+          }
+
+          stop_emulator() {
+            adb -s "$SERIAL" emu kill || true
+            sleep 5
+            adb kill-server || true
+            sleep 2
+          }
+
+          label_of() {
+            sed -n 's/.*new_chat_in_worktree">\(.*\)<\/string>.*/\1/p' \
+              "openclaw-$1/apps/android/app/src/main/res/values/strings.xml"
+          }
+
+          for arm in before after; do
+            root="openclaw-${arm}"
+            other_arm=before
+            [[ "$arm" == "before" ]] && other_arm=after
+            echo "===== arm ${arm} ====="
+            (
+              cd "$root"
+              pnpm install --frozen-lockfile --prefer-offline --optional \
+                --config.ignore-scripts=false --config.engine-strict=false \
+                --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+            )
+            (
+              cd "$root/apps/android"
+              ./gradlew :app:assemblePlayDebug --no-daemon --max-workers=2
+              apk="$(node -e 'const m=require("./app/build/outputs/apk/play/debug/output-metadata.json");process.stdout.write(m.elements[0].outputFile)')"
+              test -f "app/build/outputs/apk/play/debug/$apk"
+              cp "app/build/outputs/apk/play/debug/$apk" "$OUT/${arm}.apk"
+            )
+            boot_emulator
+            adb -s "$SERIAL" install -t -g "$OUT/${arm}.apk"
+
+            expected="$(label_of "$arm")"
+            other="$(label_of "$other_arm")"
+            echo "${arm}: expected='${expected}' other='${other}'"
+            mkdir -p "$OUT/${arm}"
+            python3 "openclaw-${arm}/apps/android/scripts/menu-fixture-capture.py" \
+              adb "$SERIAL" "$OUT/${arm}" "$expected" "$other" "$ARMS"
+            stop_emulator
+          done
+
+      - name: Summarize captures
+        if: always
         run: |
-          adb -s emulator-5554 emu kill || true
-          adb kill-server || true
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/menu-proof"
+          python3 - "$OUT" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          for png in sorted(root.rglob("*.png")):
+              tree = png.with_suffix(".xml")
+              labels = []
+              if tree.exists():
+                  text = tree.read_text()
+                  labels = sorted({v for v in re.findall(r'(?:text|content-desc)="([^"]*)"', text) if v.strip()})
+              print(f"{png.relative_to(root)} :: {labels}")
+          PY
 
       - name: Upload proof
-        if: always()
+        if: always
         uses: actions/upload-artifact@v4
         with:
           name: menu-proof-${{ github.run_id }}
           path: ${{ runner.temp }}/menu-proof
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30
